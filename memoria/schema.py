@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS entities (
     confidence REAL NOT NULL DEFAULT 1.0,
     access_count INTEGER NOT NULL DEFAULT 0,
     last_accessed REAL,
-    embedding BLOB  -- numpy array serialized via tobytes()
+    embedding BLOB,  -- numpy array serialized via tobytes()
+    name_key TEXT  -- canonical name for write-time entity resolution (graph.entity_key)
 );
 
 CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);

@@ -269,7 +269,9 @@ def test_recall_document_loading_uses_bounded_sql_queries(memory):
     memory.db.set_trace_callback(statements.append)
     assert memory.recall('searchable', top_k=1).results
     reads = [sql for sql in statements if sql.lstrip().upper().startswith('SELECT')]
-    assert len(reads) <= 5
+    # Facts take at most 5 reads; the passage index adds a fixed handful
+    # (sync check, cache key, window load, turn metadata). None grow with the corpus.
+    assert len(reads) <= 10
 
 
 def test_empty_neural_database_does_not_load_models(tmp_path, monkeypatch):

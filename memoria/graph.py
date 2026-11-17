@@ -9,8 +9,10 @@ Contradiction detection on the write path.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 
@@ -41,6 +43,32 @@ MULTI_VALUED_PREDICATES = {
     "works_on",
     "works_with",
 }
+
+
+_LETTER = r"[^\W\d_]"
+_WORD_JOINER = re.compile(rf"(?<={_LETTER}{{2}})[_\-\u2010\u2011]+(?={_LETTER}{{2}})")
+_FILE_LIKE = re.compile(r"^\S+\.\w{1,5}$")
+
+
+def entity_key(name: str) -> str:
+    """Canonical key under which two names are the same entity.
+
+    Deliberately conservative: it folds only differences that never change
+    meaning (case, Unicode form, surrounding quotes, runs of whitespace, a
+    leading article, trailing punctuation, and ``-``/``_`` between two words).
+    Digits, symbols, and file paths are left alone, so ``PostgreSQL 14`` and
+    ``PostgreSQL 15``, ``x_1`` and ``x-1``, or ``a_b.py`` and ``a-b.py`` stay
+    distinct. A wrong merge corrupts memory; a missed one only costs a link.
+    """
+    text = unicodedata.normalize("NFKC", name).strip().strip("\"'`\u201c\u201d\u2018\u2019").strip()
+    key = text.casefold()
+    if "/" in key or "\\" in key or _FILE_LIKE.match(key):
+        return key or name.casefold()
+    key = _WORD_JOINER.sub(" ", key)
+    key = re.sub(r"\s+", " ", key)
+    key = re.sub(r"^(?:the|an|a) (?=\S)", "", key)
+    key = key.rstrip(".,;:!?").strip()
+    return key or name.casefold()
 
 
 @dataclass
@@ -77,6 +105,47 @@ class KnowledgeGraph:
 
     def __init__(self, db: sqlite3.Connection):
         self.db = db
+        self._ensure_name_keys()
+
+    def _ensure_name_keys(self) -> None:
+        """Add and backfill the canonical-name column on databases that predate it."""
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(entities)")}
+        if not columns:
+            return  # schema not created yet
+        if "name_key" not in columns:
+            self.db.execute("ALTER TABLE entities ADD COLUMN name_key TEXT")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_entities_name_key ON entities(name_key)")
+        missing = self.db.execute("SELECT id, name FROM entities WHERE name_key IS NULL").fetchall()
+        if missing:
+            self.db.executemany(
+                "UPDATE entities SET name_key = ? WHERE id = ?",
+                [(entity_key(name), eid) for eid, name in missing],
+            )
+        self.db.commit()
+
+    def resolve_entity_id(self, name: str) -> str | None:
+        """Return the entity a name refers to, or None if it is new.
+
+        Exact (case-insensitive) name first, then the canonical key, so
+        ``end-effect gate``, ``End effect gate`` and ``the end_effect gate``
+        all land on one node. Among several legacy candidates the best
+        connected one wins.
+        """
+        name = name.strip()
+        row = self.db.execute(
+            "SELECT id FROM entities WHERE LOWER(name) = LOWER(?) LIMIT 1", (name,),
+        ).fetchone()
+        if row:
+            return row[0]
+        row = self.db.execute(
+            """SELECT e.id FROM entities e WHERE e.name_key = ?
+               ORDER BY (SELECT COUNT(*) FROM triples t
+                         WHERE t.subject_id = e.id OR t.object_id = e.id) DESC,
+                        e.created_at, e.id
+               LIMIT 1""",
+            (entity_key(name),),
+        ).fetchone()
+        return row[0] if row else None
 
     # --- Entity operations ---
 
@@ -114,13 +183,24 @@ class KnowledgeGraph:
                 (entity_type, serialize_embedding(embedding), existing[0]),
             )
             return existing[0]
+        # Same entity written differently (case/punctuation/article variants).
+        resolved = self.resolve_entity_id(name)
+        if resolved:
+            self.db.execute(
+                """UPDATE entities
+                   SET entity_type = COALESCE(entity_type, ?),
+                       embedding = COALESCE(embedding, ?)
+                   WHERE id = ?""",
+                (entity_type, serialize_embedding(embedding), resolved),
+            )
+            return resolved
 
         eid = str(uuid.uuid4())
         emb_bytes = serialize_embedding(embedding)
         self.db.execute(
-            """INSERT INTO entities (id, name, entity_type, created_at, confidence, embedding)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (eid, name, entity_type, time.time(), confidence, emb_bytes),
+            """INSERT INTO entities (id, name, entity_type, created_at, confidence, embedding, name_key)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (eid, name, entity_type, time.time(), confidence, emb_bytes, entity_key(name)),
         )
         return eid
 
@@ -153,6 +233,14 @@ class KnowledgeGraph:
                LIMIT 20""",
             (name if exact else escaped + "%", name),
         ).fetchall()
+        if not rows:
+            rows = self.db.execute(
+                """SELECT id, name, entity_type, created_at, confidence,
+                          access_count, last_accessed
+                   FROM entities WHERE name_key = ?
+                   ORDER BY confidence DESC, access_count DESC, id LIMIT 20""",
+                (entity_key(name),),
+            ).fetchall()
         return [
             Entity(id=r[0], name=r[1], entity_type=r[2], created_at=r[3],
                    confidence=r[4], access_count=r[5], last_accessed=r[6])
@@ -249,14 +337,45 @@ class KnowledgeGraph:
         for r in rows:
             old_obj = r[3]
             old_val = r[4]
-            # Different object entity or different literal value
-            if (object_id, object_value) != (old_obj, old_val):
+            # Different object entity or different literal value. A literal that
+            # names the same thing as an entity object is not a change.
+            if (object_id, object_value) != (old_obj, old_val) and (
+                self._object_key(object_id, object_value) != self._object_key(old_obj, old_val)
+            ):
                 contradictions.append({
                     "id": r[0], "subject_id": r[1], "predicate": r[2],
                     "object_id": r[3], "object_value": r[4],
                     "confidence": r[5], "valid_from": r[6], "source_ref": r[7],
                 })
         return contradictions
+
+    @transactional
+    def reinforce_existing(self, subject_id: str, predicate: str, object_id: str | None,
+                           object_value: str | None, relation_type: str, confidence: float) -> bool:
+        """If this exact fact is already current, strengthen it instead of storing a copy.
+
+        Returns True when an identical active triple exists. Its confidence
+        rises to the larger of the two; nothing else changes.
+        """
+        row = self.db.execute(
+            """SELECT id FROM triples
+               WHERE subject_id = ? AND predicate = ? AND relation_type = ?
+                 AND object_id IS ? AND object_value IS ? AND valid_until IS NULL
+               LIMIT 1""",
+            (subject_id, predicate, relation_type, object_id, object_value),
+        ).fetchone()
+        if row is None:
+            return False
+        self.db.execute(
+            "UPDATE triples SET confidence = MAX(confidence, ?) WHERE id = ?", (confidence, row[0]),
+        )
+        return True
+
+    def _object_key(self, object_id: str | None, object_value: str | None) -> str:
+        if object_id is not None:
+            row = self.db.execute("SELECT name FROM entities WHERE id = ?", (object_id,)).fetchone()
+            return entity_key(row[0]) if row else object_id
+        return entity_key(object_value or "")
 
     def get_triples(
         self,
@@ -429,7 +548,14 @@ class KnowledgeGraph:
             (keep_id, merge_id),
         )
         reassigned += r2.rowcount
-        # Delete the merged entity
+        # Keep metadata the survivor lacks, then delete the merged entity
+        self.db.execute(
+            """UPDATE entities
+               SET entity_type = COALESCE(entity_type, (SELECT entity_type FROM entities WHERE id = ?)),
+                   embedding = COALESCE(embedding, (SELECT embedding FROM entities WHERE id = ?))
+               WHERE id = ?""",
+            (merge_id, merge_id, keep_id),
+        )
         self.db.execute("DELETE FROM entities WHERE id = ?", (merge_id,))
         return reassigned
 
@@ -485,24 +611,47 @@ class KnowledgeGraph:
         ).fetchall()
         return [{"id": r[0], "name": r[1], "type": r[2], "confidence": r[3]} for r in rows]
 
-    def find_duplicate_entities(self) -> list[list[dict]]:
-        """Find entities with similar names (case-insensitive, prefix overlap)."""
+    def find_duplicate_entities(self, limit: int | None = None) -> list[list[dict]]:
+        """Groups of entities that are the same thing written differently.
+
+        Each group shares a canonical key (see :func:`entity_key`). The first
+        member is the one a merge would keep: the best connected, then oldest.
+        """
         rows = self.db.execute(
-            """SELECT e1.id, e1.name, e2.id, e2.name
-               FROM entities e1
-               JOIN entities e2 ON e1.id < e2.id
-               WHERE LOWER(e1.name) = LOWER(e2.name)
-                  OR LOWER(e1.name) LIKE LOWER(e2.name) || '%'
-                  OR LOWER(e2.name) LIKE LOWER(e1.name) || '%'
-               ORDER BY e1.name"""
+            """SELECT e.name_key, e.id, e.name,
+                      (SELECT COUNT(*) FROM triples t
+                       WHERE t.subject_id = e.id OR t.object_id = e.id) AS degree
+               FROM entities e
+               WHERE e.name_key IN (
+                   SELECT name_key FROM entities GROUP BY name_key HAVING COUNT(*) > 1
+               )
+               ORDER BY e.name_key, degree DESC, e.created_at, e.id"""
         ).fetchall()
-        groups = []
-        for r in rows:
-            groups.append([
-                {"id": r[0], "name": r[1]},
-                {"id": r[2], "name": r[3]},
-            ])
+        groups: list[list[dict]] = []
+        last_key = None
+        for key, eid, name, degree in rows:
+            if key != last_key:
+                if limit is not None and len(groups) >= limit:
+                    break
+                groups.append([])
+                last_key = key
+            groups[-1].append({"id": eid, "name": name, "triples": degree})
         return groups
+
+    @transactional
+    def resolve_duplicate_entities(self) -> dict:
+        """Merge every group of same-key entities into its best-connected member."""
+        merged = reassigned = 0
+        for group in self.find_duplicate_entities():
+            keep = group[0]["id"]
+            for other in group[1:]:
+                reassigned += self.merge_entities(keep, other["id"])
+                merged += 1
+        # A merge can turn two facts into the same fact, or a fact into a self-loop.
+        self_refs = self.db.execute(
+            "DELETE FROM triples WHERE object_id IS NOT NULL AND subject_id = object_id"
+        ).rowcount
+        return {"entities_merged": merged, "triples_reassigned": reassigned, "self_references_removed": self_refs}
 
     @transactional
     def purge_expired(self) -> int:

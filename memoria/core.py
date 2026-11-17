@@ -131,6 +131,7 @@ class Memoria:
             if self.llm_call else self._heuristic_extract(text)
         )
         embeddings = prepare_embeddings(extraction, self.embedder)
+        prepared_passages = self.retriever.passage_index.prepare(text)
         needs_note = ensure_retrievable and not any(
             extraction[key] for key in ("facts", "causal", "decisions")
         )
@@ -150,6 +151,7 @@ class Memoria:
             conv_id = self.store.append(
                 text, role=role, session_id=session_id, metadata=stored_metadata,
             )
+            self.retriever.passage_index.add(conv_id, prepared_passages)
             stats = ingest_extraction(
                 self.kg, extraction, source_ref=conv_id, embeddings=embeddings,
             )
@@ -178,24 +180,30 @@ class Memoria:
         return stats
 
     def recall(self, query: str, top_k: int = 20, as_of: float | None = None,
-               mode: str = "balanced") -> RetrievalResponse:
-        """Retrieve memories relevant to a query. Three-pass retrieval.
+               mode: str = "balanced", passages: int | None = None) -> RetrievalResponse:
+        """Retrieve memories relevant to a query: ranked facts plus original text.
 
         Args:
             mode: ``speed``, ``balanced``, or ``quality``. The modes select
                   reranking depth; measured latency depends on corpus and hardware.
+            passages: How many original stored turns to return with the facts.
+                  None means up to 3 (never more than ``top_k``); 0 disables.
         """
         validation.text(query, "query")
         validation.integer(top_k, "top_k", maximum=1000)
         if as_of is not None:
             validation.number(as_of, "as_of")
+        if passages is not None:
+            validation.integer(passages, "passages", maximum=50)
         retrieval_mode = RetrievalMode(mode)
-        return self.retriever.retrieve(query, top_k=top_k, as_of=as_of, mode=retrieval_mode)
+        return self.retriever.retrieve(
+            query, top_k=top_k, as_of=as_of, mode=retrieval_mode, passages=passages,
+        )
 
     def recall_formatted(self, query: str, top_k: int = 20, mode: str = "balanced",
-                         as_of: float | None = None) -> str:
+                         as_of: float | None = None, passages: int | None = None) -> str:
         """Retrieve and format results as readable text."""
-        response = self.recall(query, top_k=top_k, mode=mode, as_of=as_of)
+        response = self.recall(query, top_k=top_k, mode=mode, as_of=as_of, passages=passages)
         return format_results(response, self.kg)
 
     def consolidate(self, **kwargs) -> dict:
@@ -203,9 +211,9 @@ class Memoria:
         return self.consolidator.consolidate(**kwargs)
 
     def recall_json(self, query: str, top_k: int = 20, mode: str = "balanced",
-                    as_of: float | None = None) -> dict:
+                    as_of: float | None = None, passages: int | None = None) -> dict:
         """Return ranked facts with stable IDs, temporal validity, and provenance."""
-        response = self.recall(query, top_k=top_k, mode=mode, as_of=as_of)
+        response = self.recall(query, top_k=top_k, mode=mode, as_of=as_of, passages=passages)
         results = []
         for result in response.results:
             fact = dict(result.triple)
@@ -220,6 +228,12 @@ class Memoria:
             })
         return {
             "results": results, "count": len(results), "mode": response.mode,
+            "passages": [
+                {"conversation_id": p.conversation_id, "text": p.text, "score": p.score,
+                 "timestamp": p.timestamp, "role": p.role, "session_id": p.session_id,
+                 "truncated": p.truncated, "superseded": p.superseded}
+                for p in response.passages
+            ],
             "scope": self.scope.scope_id, "query_entities": response.query_entities,
             "passes_used": response.passes_used,
             "screening_depth": response.screening_depth,
@@ -469,6 +483,7 @@ class Memoria:
         entity_id: str | None = None,
         triple_id: str | None = None,
         merge_into: str | None = None,
+        apply: bool = False,
     ) -> dict:
         """Clean up the knowledge graph.
 
@@ -478,7 +493,8 @@ class Memoria:
           - "delete_entity": Delete entity by name or ID and all its triples
           - "delete_triple": Delete a specific triple by ID
           - "merge_entities": Merge entity_name into merge_into (keeps merge_into)
-          - "find_duplicates": Find entities with similar/identical names
+          - "find_duplicates": Find entities that are the same name written differently
+          - "resolve_duplicates": Merge those groups (preview unless apply=True)
           - "find_orphans": Find entities with no active or historical triples
           - "purge_orphans": Delete all true orphan entities
           - "purge_expired": Permanently delete superseded/expired history
@@ -543,7 +559,17 @@ class Memoria:
 
         elif action == "find_duplicates":
             dupes = self.kg.find_duplicate_entities()
-            return {"duplicates": dupes, "count": len(dupes)}
+            shown = dupes[:50]
+            return {"duplicates": shown, "count": len(dupes), "truncated": len(dupes) > len(shown),
+                    "entities_mergeable": sum(len(g) - 1 for g in dupes)}
+
+        elif action == "resolve_duplicates":
+            dupes = self.kg.find_duplicate_entities()
+            preview = {"groups": len(dupes), "entities_mergeable": sum(len(g) - 1 for g in dupes),
+                       "examples": [[e["name"] for e in g] for g in dupes[:10]]}
+            if not apply:
+                return {"dry_run": True, **preview}
+            return {"dry_run": False, **preview, **self.kg.resolve_duplicate_entities()}
 
         elif action == "find_orphans":
             orphans = self.kg.find_orphan_entities()
@@ -562,7 +588,7 @@ class Memoria:
         else:
             return {"error": f"Unknown action: {action}. "
                     "Valid: list_entities, list_triples, delete_entity, delete_triple, "
-                    "merge_entities, find_duplicates, find_orphans, purge_orphans, purge_expired"}
+                    "merge_entities, find_duplicates, resolve_duplicates, find_orphans, purge_orphans, purge_expired"}
 
     def close(self):
         self.db.close()

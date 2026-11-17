@@ -210,6 +210,9 @@ class MemoriaHandler(BaseHTTPRequestHandler):
             if "as_of" in body:
                 validation.number(body["as_of"], "as_of")
                 kwargs["as_of"] = body["as_of"]
+            if "passages" in body:
+                validation.integer(body["passages"], "passages", maximum=50)
+                kwargs["passages"] = body["passages"]
             if body.get("format") == "json":
                 return {"status": "ok", **get_memoria().recall_json(**kwargs)}
             return {"status": "ok", "results": get_memoria().recall_formatted(**kwargs)}

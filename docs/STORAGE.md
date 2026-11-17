@@ -165,8 +165,17 @@ growth:
 ```bash
 memoria --scope auto consolidate
 memoria --scope auto cleanup find-duplicates
+memoria --scope auto cleanup resolve-duplicates
 memoria --scope auto cleanup find-orphans
 ```
+
+New writes resolve an entity name to an existing node when the two differ only
+in case, Unicode form, surrounding quotes, whitespace, a leading article,
+trailing punctuation, or `-`/`_` between words. Digits, symbols, and file paths
+are never folded, so `PostgreSQL 14` and `PostgreSQL 15` stay separate.
+`find-duplicates` lists nodes written before this rule that share a canonical
+name; `resolve-duplicates` previews merging them and merges only with
+`--apply`.
 
 `consolidate` applies its changes immediately. The two `find-*` commands above
 only inspect the graph. Explicit deletion, merging, and purge commands also

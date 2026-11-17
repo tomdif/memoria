@@ -122,6 +122,7 @@ def test_mcp_cleanup_dispatches_all_arguments(monkeypatch):
             "entity_id": "source-id",
             "triple_id": "triple-id",
             "merge_into": "Postgres",
+            "apply": False,
         },
     )]
 

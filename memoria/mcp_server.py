@@ -76,8 +76,9 @@ TOOLS = [
     },
     {
         "name": "memoria_recall",
-        "description": "Retrieve memories relevant to a query. Uses three-pass retrieval: "
-                       "graph walk (spectral-informed depth), scoped vector search, temporal reranking.",
+        "description": "Retrieve memories relevant to a query. Returns ranked facts (graph walk, "
+                       "vector and lexical search, reranking) followed by the best-matching original "
+                       "notes. Facts are short summaries; the notes hold exact numbers, names and dates.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -85,6 +86,8 @@ TOOLS = [
                 "as_of": {"type": "number", "description": "Unix timestamp for historical recall"},
                 "query": {"type": "string", "description": "What to search for"},
                 "top_k": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 10, "description": "Max results"},
+                "passages": {"type": "integer", "minimum": 0, "maximum": 50, "default": 3,
+                             "description": "How many original notes to return with the facts (0 = facts only)"},
                 "mode": {"type": "string", "enum": ["speed", "balanced", "quality"],
                          "default": "balanced",
                          "description": "Reranking depth; latency depends on corpus and hardware"},
@@ -193,7 +196,8 @@ TOOLS = [
         "description": "Clean up the knowledge graph: list/delete entities and triples, "
                        "merge duplicates, find true orphans, or explicitly purge temporal history. "
                        "Actions: list_entities, list_triples, delete_entity, delete_triple, "
-                       "merge_entities, find_duplicates, find_orphans, purge_orphans, purge_expired.",
+                       "merge_entities, find_duplicates, resolve_duplicates (merges same-name variants; "
+                       "preview unless apply is true), find_orphans, purge_orphans, purge_expired.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -201,7 +205,7 @@ TOOLS = [
                     "type": "string",
                     "enum": ["list_entities", "list_triples", "delete_entity",
                              "delete_triple", "merge_entities", "find_duplicates",
-                             "find_orphans", "purge_orphans", "purge_expired"],
+                             "resolve_duplicates", "find_orphans", "purge_orphans", "purge_expired"],
                     "description": "The cleanup action to perform",
                 },
                 "entity_name": {
@@ -219,6 +223,11 @@ TOOLS = [
                 "merge_into": {
                     "type": "string",
                     "description": "Target entity name to merge into (for merge_entities)",
+                },
+                "apply": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "For resolve_duplicates: false previews, true merges",
                 },
             },
             "required": ["action"],
@@ -273,6 +282,8 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
         }
         if "as_of" in arguments:
             kwargs["as_of"] = arguments["as_of"]
+        if "passages" in arguments:
+            kwargs["passages"] = arguments["passages"]
         if arguments.get("format") == "json":
             return {"status": "ok", **m.recall_json(**kwargs)}
         return {"status": "ok", "results": m.recall_formatted(**kwargs)}
@@ -348,6 +359,7 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             entity_id=arguments.get("entity_id"),
             triple_id=arguments.get("triple_id"),
             merge_into=arguments.get("merge_into"),
+            apply=arguments.get("apply", False),
         )
         return result
 

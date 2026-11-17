@@ -459,7 +459,8 @@ memoria compress --budget 500
 # Clean up: list, delete, merge, find issues
 memoria cleanup list-entities
 memoria cleanup list-triples
-memoria cleanup find-duplicates
+memoria cleanup find-duplicates            # same name written differently
+memoria cleanup resolve-duplicates         # preview the merge; add --apply to merge
 memoria cleanup find-orphans
 memoria cleanup purge-orphans
 memoria cleanup purge-expired  # permanently deletes superseded history
@@ -585,7 +586,7 @@ When connected via MCP, memoria exposes these tools:
 | Tool | Description |
 |------|-------------|
 | `memoria_remember` | Store text in long-term memory |
-| `memoria_recall` | Retrieve relevant memories; supports `mode`, `format: json`, and historical `as_of` |
+| `memoria_recall` | Retrieve relevant facts plus the original notes they came from; supports `mode`, `passages`, `format: json`, and historical `as_of` |
 | `memoria_entity` | Get everything known about an entity |
 | `memoria_history` | Temporal history of an entity-predicate pair |
 | `memoria_consolidate` | Run memory consolidation (includes automatic self-cleansing) |

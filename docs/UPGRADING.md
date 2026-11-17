@@ -64,8 +64,17 @@ destination per scope. Follow the [storage guide](STORAGE.md) for recovery.
   archives remain compatible; incomplete legacy files are rejected.
 - CLI environment defaults and explicit database/scope flags are honored,
   including server commands. Confirm the selected scope after upgrading.
-- New unstructured notes are searchable by default. Older raw conversations
-  that never produced graph facts are not retroactively indexed.
+- Recall now returns matching original notes after the ranked facts (three by
+  default; `passages: 0` restores facts-only output). Text output is longer as
+  a result. The index lives in a new `passages` table that is created
+  automatically; the first recall after upgrading splits and embeds every
+  stored turn once, which takes a few seconds per thousand turns, and the
+  database grows by roughly a quarter. Older raw conversations become
+  searchable through it, including ones that never produced graph facts.
+- An entity name now resolves to an existing node when the two differ only in
+  case, punctuation, spacing, or a leading article, and restating a current
+  fact strengthens it instead of storing a copy. The `entities` table gains a
+  `name_key` column on first start.
 - `--no-models` / `MEMORIA_NO_MODELS=1` uses graph/lexical recall with different
   ranking from neural retrieval. The published neural benchmark scores do not
   describe this mode.

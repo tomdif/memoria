@@ -12,7 +12,7 @@ import json
 import re
 import time
 
-from .graph import KnowledgeGraph
+from .graph import KnowledgeGraph, entity_key
 from .database import transaction
 from . import validation
 
@@ -48,6 +48,10 @@ Conversation:
 {text}
 
 Respond with ONLY the JSON object, no markdown fences."""
+
+
+# Objects that are values, never things: numbers, booleans, dates, versions.
+_LITERAL = re.compile(r"^(?:true|false|yes|no|none|null|n/a|[\W\d]+|v?\d[\w.\-:/%]*)$", re.IGNORECASE)
 
 
 def extract_from_text(text: str, llm_call) -> dict:
@@ -160,34 +164,50 @@ def _ingest_extraction(kg, extraction, source_ref, embeddings):
     entity_map = {}  # name -> entity_id
     stats = {"entities_added": 0, "triples_added": 0, "contradictions": []}
 
-    # Phase 1: Ensure all entities exist
+    # Phase 1: Note the entities the extraction declared (created just below,
+    # once name resolution is defined).
+    declared = {}  # canonical key -> (name, type)
     for e in extraction.get("entities", []):
         name = e.get("name", "").strip()
-        if not name:
-            continue
-        etype = e.get("type")
-        embedding = embeddings.get(name)
-        existed = bool(kg.find_entities(name, exact=True))
-        eid = kg.add_entity(name, entity_type=etype, embedding=embedding)
-        entity_map[name.casefold()] = eid
-        stats["entities_added"] += int(not existed)
+        if name:
+            declared.setdefault(entity_key(name), (name, e.get("type")))
 
     def resolve(name: str | None) -> str | None:
-        """Resolve entity name to ID, creating if needed."""
+        """Resolve a name to the entity it refers to, creating it if new.
+
+        Names are matched on their canonical key, both within this extraction
+        and against the stored graph, so spelling variants share one node.
+        """
         if not name:
             return None
         name = name.strip()
         if not name:
             return None
-        key = name.casefold()
+        key = entity_key(name)
         if key in entity_map:
             return entity_map[key]
-        existing = kg.find_entities(name, exact=True)
+        declared_name, etype = declared.get(key, (name, None))
+        existed = kg.resolve_entity_id(name) is not None
         # add_entity also backfills embeddings for previously unembedded names.
-        eid = kg.add_entity(name, embedding=embeddings.get(name))
+        eid = kg.add_entity(
+            declared_name, entity_type=etype,
+            embedding=embeddings.get(declared_name, embeddings.get(name)),
+        )
         entity_map[key] = eid
-        stats["entities_added"] += int(not existing)
+        stats["entities_added"] += int(not existed)
         return eid
+
+    def is_entity(name: str) -> bool:
+        """An object is a node if this extraction declared it or the graph already knows it."""
+        key = entity_key(name)
+        if key in entity_map or key in declared:
+            return True
+        if len(name) > 80 or _LITERAL.match(name.strip()):
+            return False
+        return kg.resolve_entity_id(name) is not None
+
+    for declared_name, _ in list(declared.values()):
+        resolve(declared_name)
 
     # Phase 2: Write fact triples
     for fact in extraction.get("facts", []):
@@ -202,14 +222,14 @@ def _ingest_extraction(kg, extraction, source_ref, embeddings):
         # Determine if object is an entity or literal value
         obj_id = None
         obj_value = None
-        if obj_name.casefold() in entity_map or any(
-            e["name"].lower() == obj_name.lower()
-            for e in extraction.get("entities", [])
-        ):
+        if is_entity(obj_name):
             obj_id = resolve(obj_name)
         else:
             obj_value = obj_name
 
+        if kg.reinforce_existing(subj, predicate, obj_id, obj_value, "fact", confidence):
+            stats["facts_restated"] = stats.get("facts_restated", 0) + 1
+            continue
         tid, contras = kg.add_triple(
             subject_id=subj, predicate=predicate,
             object_id=obj_id, object_value=obj_value,

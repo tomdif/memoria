@@ -46,6 +46,10 @@ _SECRET_CUES = re.compile(
     r"\b(?:password|passwd|api[_-]?key|access[_-]?token)\s*[:=]\s*\S+)",
     re.IGNORECASE,
 )
+# Original notes injected per scope, and how much of each. Facts are short
+# summaries; the notes carry the exact numbers and names.
+_HOOK_PASSAGES = 2
+_HOOK_PASSAGE_CHARS = 600
 _RUNTIME_EMBEDDER: Embedder | None = None
 _RUNTIME_RERANKER = None
 _RUNTIME_MODEL_NAME: str | None = None
@@ -194,7 +198,7 @@ def recall_context(
                     continue
                 if _RUNTIME_RERANKER is not None:
                     memoria.retriever._reranker = _RUNTIME_RERANKER
-                response = memoria.recall(prompt, top_k=top_k, mode=mode.value)
+                response = memoria.recall(prompt, top_k=top_k, mode=mode.value, passages=_HOOK_PASSAGES)
                 _RUNTIME_RERANKER = memoria.retriever._reranker
                 facts = []
                 for result in response.results:
@@ -204,6 +208,17 @@ def recall_context(
                         continue
                     seen.add(key)
                     facts.append(f"- {rendered}")
+                for passage in response.passages:
+                    excerpt = " ".join(passage.text.split())
+                    if len(excerpt) > _HOOK_PASSAGE_CHARS:
+                        excerpt = excerpt[:_HOOK_PASSAGE_CHARS].rsplit(" ", 1)[0] + "…"
+                    key = excerpt.casefold()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    date = time.strftime("%Y-%m-%d", time.localtime(passage.timestamp))
+                    stale = "; partly superseded" if passage.superseded else ""
+                    facts.append(f"- [note {date}{stale}] {excerpt}")
                 if facts:
                     sections.append(f"[{scope.label} memory]\n" + "\n".join(facts))
         except Exception as exc:  # A memory failure must not block the prompt.

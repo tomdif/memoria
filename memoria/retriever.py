@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from collections import OrderedDict
 from contextlib import redirect_stdout
@@ -29,6 +29,7 @@ from .spectral import (
     local_gap,
 )
 from .embeddings import Embedder, deserialize_embedding, top_k_similar
+from .passages import PassageIndex, PassageResult, format_passages
 
 
 class RetrievalMode(Enum):
@@ -100,6 +101,9 @@ class RetrievalResponse:
     local_spectral_gap: float
     passes_used: list[str]
     mode: str = "balanced"
+    # Stretches of the original stored turns; they carry the detail that
+    # extracted facts drop.
+    passages: list[PassageResult] = field(default_factory=list)
 
 
 class EmbeddingCache:
@@ -241,6 +245,7 @@ class Retriever:
         self.enable_reranking = enable_reranking
         self._emb_cache = EmbeddingCache(embedder) if embedder else None
         self._reranker = None
+        self.passage_index = PassageIndex(kg.db, embedder)
 
     @property
     def reranker(self):
@@ -252,10 +257,35 @@ class Retriever:
 
     def retrieve(self, query: str, top_k: int = 20,
                  as_of: float | None = None,
-                 mode: RetrievalMode = RetrievalMode.BALANCED) -> RetrievalResponse:
-        """Retrieve graph facts with the same hybrid stack used by benchmarks."""
+                 mode: RetrievalMode = RetrievalMode.BALANCED,
+                 passages: int | None = None) -> RetrievalResponse:
+        """Retrieve graph facts and matching stretches of the original turns.
+
+        ``passages`` is how many original turns to return alongside the facts
+        (default: up to 3, never more than ``top_k``; 0 disables).
+        """
         if top_k <= 0:
             return RetrievalResponse([], [], 0, 1.0, [], mode.value)
+        passage_count = min(3, top_k) if passages is None else max(0, passages)
+        found_passages = self._retrieve_passages(query, passage_count, as_of, mode)
+        response = self._retrieve_facts(query, top_k, as_of, mode)
+        response.passages = found_passages
+        if found_passages:
+            response.passes_used.append("passages")
+        return response
+
+    def _retrieve_passages(self, query: str, count: int, as_of: float | None,
+                           mode: RetrievalMode) -> list[PassageResult]:
+        if count <= 0:
+            return []
+        use_reranker = self.enable_reranking and self.embedder is not None
+        return self.passage_index.search(
+            query, top_k=count, as_of=as_of, mode=mode.value,
+            reranker=(lambda: self.reranker) if use_reranker else None,
+        )
+
+    def _retrieve_facts(self, query: str, top_k: int, as_of: float | None,
+                        mode: RetrievalMode) -> RetrievalResponse:
         all_triples = self.kg.get_triples(active_only=(as_of is None), as_of=as_of)
         if not all_triples:
             return RetrievalResponse([], [], 0, 1.0, [], mode.value)
@@ -887,5 +917,10 @@ def format_results(response: RetrievalResponse, kg: KnowledgeGraph) -> str:
         )
         if t.get("valid_until"):
             lines.append(f"       [SUPERSEDED]")
+
+    if response.passages:
+        lines.append("")
+        lines.append("Original notes (source text; prefer these for exact numbers, names and dates):")
+        lines.extend(format_passages(response.passages))
 
     return "\n".join(lines)

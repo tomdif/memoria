@@ -73,6 +73,8 @@ def _main():
 
     p_rec.add_argument("--json", action="store_true", help="Return structured facts and provenance")
     p_rec.add_argument("--as-of", type=float, default=None, help="Recall facts valid at this Unix timestamp")
+    p_rec.add_argument("--passages", type=int, default=None,
+                       help="Original notes to return with the facts (default 3; 0 = facts only)")
 
     # entity
     p_ent = sub.add_parser("entity", help="Get everything about an entity")
@@ -187,12 +189,14 @@ def _main():
     p_clean = sub.add_parser("cleanup", help="Clean up the knowledge graph")
     p_clean.add_argument("action",
                          choices=["list-entities", "list-triples", "delete-entity",
-                                  "delete-triple", "merge", "find-duplicates",
+                                  "delete-triple", "merge", "find-duplicates", "resolve-duplicates",
                                   "find-orphans", "purge-orphans", "purge-expired"],
                          help="Cleanup action")
     p_clean.add_argument("--name", default=None, help="Entity name (for delete-entity, merge source)")
     p_clean.add_argument("--id", default=None, help="Entity or triple ID")
     p_clean.add_argument("--into", default=None, help="Target entity name for merge")
+    p_clean.add_argument("--apply", action="store_true",
+                         help="For resolve-duplicates: merge instead of previewing")
 
     # ingest (batch)
     p_ingest = sub.add_parser("ingest", help="Ingest a text file or directory")
@@ -292,7 +296,8 @@ def _main():
 
         elif args.command == "recall":
             recall = m.recall_json if args.json else m.recall_formatted
-            result = recall(args.query, top_k=args.top_k, mode=args.mode, as_of=args.as_of)
+            result = recall(args.query, top_k=args.top_k, mode=args.mode, as_of=args.as_of,
+                            passages=args.passages)
             print(json.dumps(result, indent=2) if args.json else result)
 
         elif args.command == "entity":
@@ -393,6 +398,7 @@ def _main():
                 "delete-triple": "delete_triple",
                 "merge": "merge_entities",
                 "find-duplicates": "find_duplicates",
+                "resolve-duplicates": "resolve_duplicates",
                 "find-orphans": "find_orphans",
                 "purge-orphans": "purge_orphans",
                 "purge-expired": "purge_expired",
@@ -403,6 +409,7 @@ def _main():
                 entity_id=args.id,
                 triple_id=args.id,
                 merge_into=args.into,
+                apply=args.apply,
             )
             if "error" in result:
                 print(f"Error: {result['error']}", file=sys.stderr)

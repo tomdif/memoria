@@ -27,9 +27,9 @@ callback when the `llm` extra and API key are available; disable that with
 | Method | Result / behavior |
 |---|---|
 | `remember(text, role='user', session_id=None, metadata=None)` | Atomically stores raw provenance and derived graph data; returns ingestion counts |
-| `recall(query, top_k=20, mode='balanced', as_of=None)` | Returns a `RetrievalResponse` with ranked results and retrieval diagnostics |
-| `recall_formatted(query, top_k=20, mode='balanced', as_of=None)` | Human-readable recall text |
-| `recall_json(query, top_k=20, mode='balanced', as_of=None)` | JSON-compatible facts, provenance, and diagnostics |
+| `recall(query, top_k=20, mode='balanced', as_of=None, passages=None)` | Returns a `RetrievalResponse` with ranked facts, matching original notes (`passages`), and retrieval diagnostics |
+| `recall_formatted(query, top_k=20, mode='balanced', as_of=None, passages=None)` | Human-readable recall text |
+| `recall_json(query, top_k=20, mode='balanced', as_of=None, passages=None)` | JSON-compatible facts, original-note passages, provenance, and diagnostics |
 | `entity_context(entity_name)` / `history(entity_name, predicate=None)` | Entity information and temporal history |
 | `consolidate(**kwargs)` | Applies graph merging, decay, and pruning in a transaction |
 | `compress(budget_tokens=200)` / `budget_report()` | Compressed memory or budget previews |
@@ -50,6 +50,16 @@ the same result data. Each entry contains:
 - `score`, `source`, and `depth`: ranking information and retrieval channel;
 - `provenance`: the original raw record, or null if that record is unavailable
   or has been archived out of the active database.
+
+Recall also searches the original stored text, because an extracted fact
+keeps the gist of a note but drops most numbers, names, and dates. `passages`
+(Python and HTTP/MCP argument, CLI `--passages`) sets how many original notes
+come back with the facts: the default is 3 (never more than `top_k`), and 0
+returns facts only. Each passage has `conversation_id`, `text` (the whole note,
+or about 700 characters around the match with `truncated: true`), `score`,
+`timestamp`, `role`, `session_id`, and `superseded`, which is true when a fact
+extracted from that note was later replaced, so the note may be out of date.
+Notes that were archived out of the active database are not searched.
 
 The response also includes `count`, `mode`, `scope`, `query_entities`,
 `passes_used`, `screening_depth`, and `local_spectral_gap`. HTTP/MCP recall
@@ -104,7 +114,7 @@ sanitized error while details go to the server log.
 | `GET /history/{name}?predicate=...` | History; optional predicate filter |
 | `GET /storage?all_scopes=true` | Storage usage; defaults to the configured scope |
 | `POST /remember` | Required `text`; optional `role`, `session_id`, `metadata` |
-| `POST /recall` | Required `query`; optional `top_k`, `mode`, `format`, `as_of` |
+| `POST /recall` | Required `query`; optional `top_k`, `mode`, `format`, `as_of`, `passages` |
 | `POST /consolidate` | Optional `prune_threshold` (0.05), `half_life_days` (30); applies immediately |
 | `POST /compress` | Optional `budget_tokens` (200) |
 | `POST /storage/retain` | `older_than_days`, `keep_latest`, `limit`, `archive_path`, `apply` |

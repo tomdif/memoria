@@ -75,6 +75,7 @@ def test_product_recall_uses_full_hybrid_pipeline(retriever):
         "Which database does the backend use?",
         top_k=2,
         mode=RetrievalMode.BALANCED,
+        passages=0,  # isolate the fact pipeline; passages are covered in test_passages.py
     )
 
     assert response.results
@@ -88,10 +89,10 @@ def test_product_recall_uses_full_hybrid_pipeline(retriever):
 
 
 def test_modes_change_real_product_reranking(retriever):
-    retriever.retrieve("database", mode=RetrievalMode.SPEED)
+    retriever.retrieve("database", mode=RetrievalMode.SPEED, passages=0)
     speed_calls = len(retriever._reranker.calls)
     retriever._reranker.calls.clear()
-    retriever.retrieve("database", mode=RetrievalMode.QUALITY)
+    retriever.retrieve("database", mode=RetrievalMode.QUALITY, passages=0)
     quality_calls = len(retriever._reranker.calls)
 
     assert speed_calls == 1
