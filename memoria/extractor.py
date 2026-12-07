@@ -147,8 +147,12 @@ def ingest_extraction(
     source_ref: str | None = None,
     embedder=None,
     embeddings: dict | None = None,
+    valid_from: float | None = None,
 ) -> dict:
     """Write extracted entities and relations into the knowledge graph.
+
+    ``valid_from`` dates the new facts (default: now); re-extraction passes the
+    time the source turn was stored.
 
     Returns summary of what was written: {entities_added, triples_added, contradictions}.
     """
@@ -156,11 +160,11 @@ def ingest_extraction(
     if embeddings is None:
         embeddings = prepare_embeddings(extraction, embedder)
     with transaction(kg.db):
-        return _ingest_extraction(kg, extraction, source_ref, embeddings)
+        return _ingest_extraction(kg, extraction, source_ref, embeddings, valid_from)
 
 
-def _ingest_extraction(kg, extraction, source_ref, embeddings):
-    now = time.time()
+def _ingest_extraction(kg, extraction, source_ref, embeddings, valid_from=None):
+    now = time.time() if valid_from is None else valid_from
     entity_map = {}  # name -> entity_id
     stats = {"entities_added": 0, "triples_added": 0, "contradictions": []}
 

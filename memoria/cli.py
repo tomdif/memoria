@@ -190,13 +190,14 @@ def _main():
     p_clean.add_argument("action",
                          choices=["list-entities", "list-triples", "delete-entity",
                                   "delete-triple", "merge", "find-duplicates", "resolve-duplicates",
-                                  "find-orphans", "purge-orphans", "purge-expired"],
+                                  "find-orphans", "purge-orphans", "purge-expired",
+                                  "reextract-hook-facts"],
                          help="Cleanup action")
     p_clean.add_argument("--name", default=None, help="Entity name (for delete-entity, merge source)")
     p_clean.add_argument("--id", default=None, help="Entity or triple ID")
     p_clean.add_argument("--into", default=None, help="Target entity name for merge")
     p_clean.add_argument("--apply", action="store_true",
-                         help="For resolve-duplicates: merge instead of previewing")
+                         help="For resolve-duplicates and reextract-hook-facts: change data instead of previewing")
 
     # ingest (batch)
     p_ingest = sub.add_parser("ingest", help="Ingest a text file or directory")
@@ -402,6 +403,7 @@ def _main():
                 "find-orphans": "find_orphans",
                 "purge-orphans": "purge_orphans",
                 "purge-expired": "purge_expired",
+                "reextract-hook-facts": "reextract_hook_facts",
             }
             result = m.cleanup(
                 action=action_map[args.action],

@@ -464,6 +464,7 @@ memoria cleanup resolve-duplicates         # preview the merge; add --apply to m
 memoria cleanup find-orphans
 memoria cleanup purge-orphans
 memoria cleanup purge-expired  # permanently deletes superseded history
+memoria cleanup reextract-hook-facts       # rebuild pre-0.3.1 hook facts; add --apply
 memoria cleanup delete-entity --name "old entity"
 memoria cleanup delete-triple --id "triple-uuid"
 memoria cleanup merge --name "duplicate" --into "canonical"

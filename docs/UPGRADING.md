@@ -1,5 +1,15 @@
 # Upgrading to Memoria 0.3
 
+## 0.3.1
+
+Hook-captured memories stored before 0.3.1 contain fragment facts from the old
+model-free extractor. After updating, back up each scope and run
+`memoria --scope <scope> cleanup reextract-hook-facts --apply`, then
+`consolidate`; see [storage operations](STORAGE.md#graph-retention). Nothing
+else changes on disk.
+
+## 0.3
+
 Version 0.3 adds atomic writes, searchable fallback notes, model-free recall,
 structured provenance, complete backups, and stricter interface validation.
 Existing databases open in place with additive indexes; no export/import or

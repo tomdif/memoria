@@ -18,8 +18,6 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from collections import OrderedDict
-from contextlib import redirect_stdout
-import sys
 
 import numpy as np
 
@@ -28,7 +26,7 @@ from .spectral import (
     build_adjacency,
     local_gap,
 )
-from .embeddings import Embedder, deserialize_embedding, top_k_similar
+from .embeddings import Embedder, deserialize_embedding, load_model, top_k_similar
 from .passages import PassageIndex, PassageResult, format_passages
 
 
@@ -251,8 +249,7 @@ class Retriever:
     def reranker(self):
         if self._reranker is None:
             from sentence_transformers import CrossEncoder
-            with redirect_stdout(sys.stderr):
-                self._reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-12-v2")
+            self._reranker = load_model(CrossEncoder, "cross-encoder/ms-marco-MiniLM-L-12-v2")
         return self._reranker
 
     def retrieve(self, query: str, top_k: int = 20,
@@ -338,9 +335,14 @@ class Retriever:
         if self.embedder is not None:
             query_emb = self.embedder.embed_single(query)
 
-            # Get entity embeddings for scoping
+            # Get entity embeddings for scoping. Only entities that carry a
+            # fact can contribute one, so the rest must not take the top slots.
+            current = "AND t.valid_until IS NULL" if as_of is None else ""
             all_entities = self.kg.db.execute(
-                "SELECT id, name, embedding FROM entities WHERE embedding IS NOT NULL"
+                f"""SELECT id, name, embedding FROM entities e
+                    WHERE embedding IS NOT NULL
+                      AND (EXISTS (SELECT 1 FROM triples t WHERE t.subject_id = e.id {current})
+                           OR EXISTS (SELECT 1 FROM triples t WHERE t.object_id = e.id {current}))"""
             ).fetchall()
 
             if all_entities:
