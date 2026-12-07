@@ -22,7 +22,7 @@ from .storage import ConversationStore
 from .graph import KnowledgeGraph
 from .extractor import extract_from_text, ingest_extraction, prepare_embeddings, validate_extraction
 from .database import transaction, transactional
-from . import validation
+from . import heuristic, validation
 from .retriever import Retriever, RetrievalMode, RetrievalResponse, format_results
 from .consolidator import Consolidator
 from .compressor import compress, budget_report, CompressedMemory
@@ -156,14 +156,7 @@ class Memoria:
                 self.kg, extraction, source_ref=conv_id, embeddings=embeddings,
             )
             if needs_note:
-                note_entity = self.kg.add_entity(
-                    f"Memory {conv_id}", entity_type="memory", embedding=note_embedding,
-                )
-                self.kg.add_triple(
-                    note_entity, "records", object_value=text,
-                    relation_type="fact", confidence=fallback_confidence,
-                    source_ref=conv_id, replace_existing=False,
-                )
+                self._add_note(conv_id, text, fallback_confidence, note_embedding)
                 stats["entities_added"] += 1
                 stats["triples_added"] = 1
                 stats["fallback_note"] = True
@@ -178,6 +171,135 @@ class Memoria:
                     "message": "MEMORIA_MAX_DB_MB soft quota exceeded; run `memoria storage status`.",
                 }
         return stats
+
+    def _add_note(self, conv_id: str, text: str, confidence: float, embedding=None,
+                  valid_from: float | None = None) -> None:
+        """Store a whole turn as a searchable note when it yields no facts."""
+        note_entity = self.kg.add_entity(
+            f"Memory {conv_id}", entity_type="memory", embedding=embedding,
+        )
+        self.kg.add_triple(
+            note_entity, "records", object_value=text,
+            relation_type="fact", confidence=confidence,
+            valid_from=valid_from, source_ref=conv_id, replace_existing=False,
+        )
+
+    def reextract_hook_facts(self, apply: bool = False) -> dict:
+        """Rebuild the facts of hook-captured turns with the current heuristic extractor.
+
+        Hooks never use an LLM, so every fact they stored came from the
+        model-free extractor. Versions before 0.3.1 used a regular expression
+        that stored sentence fragments as facts ("This | is | progress toward")
+        and let them supersede one another, which made recall flag many
+        unrelated turns as out of date. This replays those turns in the order
+        they were stored: their old facts are removed (anything they wrongly
+        superseded is restored), the new extractor runs on the original text
+        with the original dates, and a turn that now yields no facts gets a
+        whole-text note. Turns written through the CLI, MCP or Python API are
+        untouched. Preview unless ``apply`` is True.
+        """
+        validation.boolean(apply, "apply")
+        turns = self.db.execute(
+            """SELECT id, content, timestamp, json_extract(metadata, '$.memory_kind')
+               FROM conversations
+               WHERE json_extract(metadata, '$.source') LIKE '%-hook'
+               ORDER BY timestamp, rowid"""
+        ).fetchall()
+        hook_ids = [row[0] for row in turns]
+        old = []
+        for start in range(0, len(hook_ids), 500):
+            batch = hook_ids[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            old.extend(self.db.execute(
+                f"""SELECT id, subject_id, predicate, valid_from, valid_until FROM triples
+                    WHERE source_ref IN ({marks}) AND predicate != 'records'""", batch,
+            ).fetchall())
+        old_ids = {row[0] for row in old}
+        report = {
+            "dry_run": not apply,
+            "hook_turns": len(turns),
+            "old_facts": len(old),
+            "old_superseded": sum(row[4] is not None for row in old),
+        }
+        new_facts = [heuristic.extract(content) for _, content, _, _ in turns]
+        report["new_facts"] = sum(len(item["facts"]) for item in new_facts)
+        report["new_replacing_facts"] = sum(
+            fact["replace_existing"] for item in new_facts for fact in item["facts"]
+        )
+        if not apply:
+            return report
+
+        # Model work happens before taking SQLite's writer lock.
+        prepared = [
+            (validate_extraction(item), prepare_embeddings(item, self.embedder))
+            for item in new_facts
+        ]
+        note_embeddings = {
+            conv_id: self.embedder.embed_single(content[:2000])
+            for (conv_id, content, _, _), item in zip(turns, new_facts)
+            if self.embedder is not None and not item["facts"] and content.strip()
+        }
+        with transaction(self.db):
+            report.update(self._rebuild_hook_facts(turns, prepared, note_embeddings, old))
+        return report
+
+    def _rebuild_hook_facts(self, turns, prepared, note_embeddings, old) -> dict:
+        hook_ids = [row[0] for row in turns]
+        old_ids = {row[0] for row in old}
+        # Restore facts outside this set that one of the old facts closed.
+        restored = 0
+        for _, subject_id, predicate, valid_from, _ in old:
+            for (tid,) in self.db.execute(
+                """SELECT id FROM triples WHERE subject_id = ? AND predicate = ?
+                   AND valid_until = ?""", (subject_id, predicate, valid_from),
+            ).fetchall():
+                if tid not in old_ids:
+                    self.db.execute("UPDATE triples SET valid_until = NULL WHERE id = ?", (tid,))
+                    restored += 1
+        for start in range(0, len(hook_ids), 500):
+            batch = hook_ids[start:start + 500]
+            marks = ",".join("?" for _ in batch)
+            self.db.execute(
+                f"DELETE FROM triples WHERE source_ref IN ({marks}) AND predicate != 'records'", batch,
+            )
+        has_note = {
+            row[0] for row in self.db.execute(
+                "SELECT DISTINCT source_ref FROM triples WHERE predicate = 'records'"
+            )
+        }
+        note_confidence = {"user_preference": 0.95, "project_fact": 0.9}
+        written = notes = 0
+        for (conv_id, content, timestamp, kind), (extraction, embeddings) in zip(turns, prepared):
+            try:
+                stats = ingest_extraction(
+                    self.kg, extraction, source_ref=conv_id,
+                    embeddings=embeddings, valid_from=timestamp,
+                )
+            except ValueError:
+                # A replacement would predate a newer current fact (written later
+                # through another interface): keep both rather than rewrite history.
+                additive = dict(extraction, facts=[
+                    dict(fact, replace_existing=False) for fact in extraction["facts"]
+                ])
+                stats = ingest_extraction(
+                    self.kg, additive, source_ref=conv_id,
+                    embeddings=embeddings, valid_from=timestamp,
+                )
+            written += stats["triples_added"]
+            if not extraction["facts"] and conv_id not in has_note and content.strip():
+                self._add_note(conv_id, content, note_confidence.get(kind, 0.65),
+                               note_embeddings.get(conv_id), timestamp)
+                notes += 1
+            # Date the rebuilt facts by their turn so recency ranking is unchanged.
+            self.db.execute(
+                "UPDATE triples SET created_at = ? WHERE source_ref = ? AND created_at > ?",
+                (timestamp, conv_id, timestamp),
+            )
+        return {
+            "removed_facts": len(old), "restored_facts": restored,
+            "written_facts": written, "notes_added": notes,
+            "orphan_entities": len(self.kg.find_orphan_entities()),
+        }
 
     def recall(self, query: str, top_k: int = 20, as_of: float | None = None,
                mode: str = "balanced", passages: int | None = None) -> RetrievalResponse:
@@ -438,42 +560,8 @@ class Memoria:
         }
 
     def _heuristic_extract(self, text: str) -> dict:
-        """Fallback extraction without LLM — regex-based entity detection."""
-        import re
-        entities = []
-        facts = []
-
-        # Capitalized multi-word phrases (proper nouns)
-        for match in re.finditer(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\b", text):
-            name = match.group(1)
-            if len(name) > 2:
-                entities.append({"name": name, "type": "concept"})
-
-        # Quoted strings as entities
-        for match in re.finditer(r'"([^"]+)"', text):
-            entities.append({"name": match.group(1), "type": "concept"})
-
-        # "X uses Y", "X is Y" patterns
-        for match in re.finditer(
-            r"\b(\w+(?:\s+\w+)?)\s+(uses?|is|was|has|prefers?|decided|switched to|moved to)\s+(\w+(?:\s+\w+)?)\b",
-            text, re.IGNORECASE,
-        ):
-            facts.append({
-                "subject": match.group(1),
-                "predicate": match.group(2).lower().replace(" ", "_"),
-                "object": match.group(3),
-                "confidence": 0.5,
-            })
-
-        # Deduplicate entities
-        seen = set()
-        unique_entities = []
-        for e in entities:
-            if e["name"].lower() not in seen:
-                seen.add(e["name"].lower())
-                unique_entities.append(e)
-
-        return {"entities": unique_entities, "facts": facts, "causal": [], "decisions": []}
+        """Fallback extraction without an LLM; see :mod:`memoria.heuristic`."""
+        return heuristic.extract(text)
 
     @transactional
     def cleanup(
@@ -498,6 +586,8 @@ class Memoria:
           - "find_orphans": Find entities with no active or historical triples
           - "purge_orphans": Delete all true orphan entities
           - "purge_expired": Permanently delete superseded/expired history
+          - "reextract_hook_facts": Rebuild hook-captured facts with the current
+            extractor (preview unless apply=True)
         """
         if action == "list_entities":
             entities = self.kg.list_entities()
@@ -585,10 +675,14 @@ class Memoria:
             count = self.kg.purge_expired()
             return {"purged_triples": count}
 
+        elif action == "reextract_hook_facts":
+            return self.reextract_hook_facts(apply=apply)
+
         else:
             return {"error": f"Unknown action: {action}. "
                     "Valid: list_entities, list_triples, delete_entity, delete_triple, "
-                    "merge_entities, find_duplicates, resolve_duplicates, find_orphans, purge_orphans, purge_expired"}
+                    "merge_entities, find_duplicates, resolve_duplicates, find_orphans, purge_orphans, purge_expired, "
+                    "reextract_hook_facts"}
 
     def close(self):
         self.db.close()

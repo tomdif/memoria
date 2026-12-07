@@ -197,7 +197,9 @@ TOOLS = [
                        "merge duplicates, find true orphans, or explicitly purge temporal history. "
                        "Actions: list_entities, list_triples, delete_entity, delete_triple, "
                        "merge_entities, find_duplicates, resolve_duplicates (merges same-name variants; "
-                       "preview unless apply is true), find_orphans, purge_orphans, purge_expired.",
+                       "preview unless apply is true), find_orphans, purge_orphans, purge_expired, "
+                       "reextract_hook_facts (rebuilds hook-captured facts with the current extractor; "
+                       "preview unless apply is true).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -205,7 +207,8 @@ TOOLS = [
                     "type": "string",
                     "enum": ["list_entities", "list_triples", "delete_entity",
                              "delete_triple", "merge_entities", "find_duplicates",
-                             "resolve_duplicates", "find_orphans", "purge_orphans", "purge_expired"],
+                             "resolve_duplicates", "find_orphans", "purge_orphans", "purge_expired",
+                             "reextract_hook_facts"],
                     "description": "The cleanup action to perform",
                 },
                 "entity_name": {

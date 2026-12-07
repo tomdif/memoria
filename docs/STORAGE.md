@@ -169,6 +169,19 @@ memoria --scope auto cleanup resolve-duplicates
 memoria --scope auto cleanup find-orphans
 ```
 
+Hook memories written before 0.3.1 were processed by an extractor that stored
+sentence fragments as facts and let them supersede one another, so recall
+flagged many unrelated turns as out of date. Rebuild them once per scope:
+
+```bash
+memoria --scope auto cleanup reextract-hook-facts          # preview counts
+memoria --scope auto cleanup reextract-hook-facts --apply  # rebuild
+memoria --scope auto cleanup purge-orphans                # drop entities left with no facts
+```
+
+Only turns stored by the Claude Code or Codex hooks are rebuilt; the command
+keeps their original dates and is safe to run again.
+
 New writes resolve an entity name to an existing node when the two differ only
 in case, Unicode form, surrounding quotes, whitespace, a leading article,
 trailing punctuation, or `-`/`_` between words. Digits, symbols, and file paths

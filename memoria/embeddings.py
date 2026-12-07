@@ -47,6 +47,22 @@ def deserialize_embedding(
     return None
 
 
+def load_model(factory, name: str):
+    """Load a sentence-transformers model, from the local cache when it is there.
+
+    Loading by name otherwise sends dozens of metadata requests to the Hugging
+    Face Hub on every process start, which slows each cold start by seconds and
+    fails offline. The network is used only when the model is not cached yet.
+    """
+    # Model loaders may print progress reports; keep CLI JSON and MCP stdout
+    # reserved for machine-readable responses.
+    with redirect_stdout(sys.stderr):
+        try:
+            return factory(name, local_files_only=True)
+        except Exception:
+            return factory(name)
+
+
 class Embedder:
     """Lazy-loaded local embedding model."""
 
@@ -58,10 +74,7 @@ class Embedder:
     def model(self):
         if self._model is None:
             from sentence_transformers import SentenceTransformer
-            # Model loaders may print progress reports; keep CLI JSON and MCP
-            # stdout reserved for machine-readable responses.
-            with redirect_stdout(sys.stderr):
-                self._model = SentenceTransformer(self.model_name)
+            self._model = load_model(SentenceTransformer, self.model_name)
         return self._model
 
     @property

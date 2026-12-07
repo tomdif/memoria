@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.1 — 2026-12-07
+
+- Recall also searches the original stored text: each turn is split into
+  overlapping windows, embedded at write time, and returned after the facts
+  as notes with exact numbers, names and dates. Entity names that differ only
+  in case, quotes, spacing, a leading article or `-`/`_` resolve to one node.
+- Replaced the model-free fact extractor, which every Claude Code and Codex
+  hook memory goes through. The old regular expression stored sentence
+  fragments (`This | is | progress toward`) and let them supersede each other.
+  Replayed over a real 2,419-turn hook store, facts went from 4,967 to 1,512,
+  superseded facts from 1,577 to 12, and turns that recall flagged as
+  "containing a superseded fact" from 1,102 (46%) to 12. Turns that yield no
+  fact keep a whole-text note (437 → 1,326 notes). Facts now come only from
+  plain clauses about named or definite subjects, and a fact replaces an
+  earlier one only when its new value is a name, identifier or number.
+- Added `cleanup reextract-hook-facts` (CLI, MCP, Python) to rebuild existing
+  hook-captured facts with the new extractor: preview by default, `--apply` to
+  change data. Original dates are kept, and facts the old extractor wrongly
+  closed are restored. Turns written through the CLI, MCP or Python API are
+  not touched.
+- The vector pass now considers only entities that carry a current fact. On
+  the stores above about half of all embedded entities had none and could
+  take the top similarity slots without contributing anything.
+- Models load from the local Hugging Face cache when present instead of
+  sending about 65 Hub requests per process start: cold recall went from 9.4 s
+  to 4.9 s on the same store, and recall works offline once models are cached.
+- None of these paths are used by the published benchmark retrievers, so the
+  benchmark numbers are unchanged.
+
 ## 0.3.0 — 2026-10-25
 
 - Made ingestion, consolidation, and multi-step graph cleanup atomic, with
