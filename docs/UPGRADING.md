@@ -5,7 +5,7 @@
 Hook-captured memories stored before 0.3.1 contain fragment facts from the old
 model-free extractor. After updating, back up each scope and run
 `memoria --scope <scope> cleanup reextract-hook-facts --apply`, then
-`consolidate`; see [storage operations](STORAGE.md#graph-retention). Nothing
+`cleanup purge-orphans`; see [storage operations](STORAGE.md#graph-retention). Nothing
 else changes on disk.
 
 ## 0.3

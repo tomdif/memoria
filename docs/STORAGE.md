@@ -176,7 +176,7 @@ flagged many unrelated turns as out of date. Rebuild them once per scope:
 ```bash
 memoria --scope auto cleanup reextract-hook-facts          # preview counts
 memoria --scope auto cleanup reextract-hook-facts --apply  # rebuild
-memoria --scope auto consolidate                          # drop the orphaned entities
+memoria --scope auto cleanup purge-orphans                # drop entities left with no facts
 ```
 
 Only turns stored by the Claude Code or Codex hooks are rebuilt; the command
