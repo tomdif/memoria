@@ -360,6 +360,23 @@ class PassageIndex:
         return ("…" if start > 0 else "") + text + ("…" if start + max_chars < len(full_text) else ""), True
 
 
+NOTE_PREDICATE = "records"  # whole-turn notes: "Memory <id> records <text>"
+
+
+def is_note(triple: dict) -> bool:
+    """True for a whole-turn note stored when a turn yielded no facts."""
+    return triple.get("predicate") == NOTE_PREDICATE and bool(triple.get("object_value"))
+
+
+def compact(text: str, limit: int) -> str:
+    """Collapse whitespace and cut at a word boundary to at most ``limit`` characters."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] if " " in text[:limit] else text[:limit]
+    return cut + "…"
+
+
 def format_passages(passages: list[PassageResult]) -> list[str]:
     """Readable lines for text recall output."""
     lines = []
@@ -367,5 +384,5 @@ def format_passages(passages: list[PassageResult]) -> list[str]:
         date = time.strftime("%Y-%m-%d", time.localtime(passage.timestamp))
         flags = " [contains a fact that was later superseded]" if passage.superseded else ""
         lines.append(f"  [P{number}] ({date}, {passage.role}, score={passage.score:.3f}){flags}")
-        lines.append(f"       {passage.text}")
+        lines.append(f"       {compact(passage.text, len(passage.text))}")
     return lines

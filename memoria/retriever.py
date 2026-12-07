@@ -27,7 +27,7 @@ from .spectral import (
     local_gap,
 )
 from .embeddings import Embedder, deserialize_embedding, load_model, top_k_similar
-from .passages import PassageIndex, PassageResult, format_passages
+from .passages import PassageIndex, PassageResult, compact, format_passages, is_note
 
 
 class RetrievalMode(Enum):
@@ -894,35 +894,43 @@ class Retriever:
         return entities
 
 
-def format_results(response: RetrievalResponse, kg: KnowledgeGraph) -> str:
-    """Format retrieval results as readable text with provenance."""
-    lines = []
-    lines.append(f"Query entities: {response.query_entities}")
-    lines.append(f"Spectral gap: {response.local_spectral_gap:.4f} → search depth: {response.screening_depth}")
-    lines.append(f"Passes used: {', '.join(response.passes_used)}")
-    lines.append(f"Results: {len(response.results)}")
-    lines.append("")
+NOTE_CHARS = 300  # a whole-turn note in the fact list; the passages carry the detail
 
-    for i, r in enumerate(response.results):
+
+def format_results(response: RetrievalResponse, kg: KnowledgeGraph) -> str:
+    """Format retrieval results as compact text for agents.
+
+    Whole-turn notes are shortened, and a note is left out when the same turn
+    is already shown below as an original-text passage, so no text is sent
+    twice. ``recall_json`` keeps the complete structured response.
+    """
+    shown_turns = {passage.conversation_id for passage in response.passages}
+    lines = []
+    number = 0
+    for r in response.results:
         t = r.triple
+        date = time.strftime("%Y-%m-%d", time.localtime(t.get("valid_from") or t.get("created_at") or 0))
+        if is_note(t):
+            if t.get("source_ref") in shown_turns:
+                continue
+            number += 1
+            lines.append(f"  [{number}] (note {date}, score={r.score:.3f}) {compact(t['object_value'], NOTE_CHARS)}")
+            continue
         subj = kg.get_entity(t["subject_id"])
         subj_name = subj.name if subj else t["subject_id"][:8]
-
         obj_str = t.get("object_value", "")
         if not obj_str and t.get("object_id"):
             obj = kg.get_entity(t["object_id"])
             obj_str = obj.name if obj else t["object_id"][:8]
-
+        superseded = " [SUPERSEDED]" if t.get("valid_until") else ""
+        number += 1
         lines.append(
-            f"  [{i+1}] ({r.source}, score={r.score:.3f}, depth={r.depth}) "
-            f"{subj_name} → {t['predicate']} → {obj_str}"
+            f"  [{number}] ({date}, score={r.score:.3f}) "
+            f"{subj_name} → {t['predicate']} → {compact(str(obj_str), NOTE_CHARS)}{superseded}"
         )
-        if t.get("valid_until"):
-            lines.append(f"       [SUPERSEDED]")
-
+    header = [f"Facts: {number}"] if number else ["Facts: none"]
     if response.passages:
         lines.append("")
         lines.append("Original notes (source text; prefer these for exact numbers, names and dates):")
         lines.extend(format_passages(response.passages))
-
-    return "\n".join(lines)
+    return "\n".join(header + lines)

@@ -26,6 +26,13 @@
 - Models load from the local Hugging Face cache when present instead of
   sending about 65 Hub requests per process start: cold recall went from 9.4 s
   to 4.9 s on the same store, and recall works offline once models are cached.
+- Recall text sends each stored turn once. A whole-turn note is left out of
+  the fact list when the same turn is shown as an original-text passage, and
+  is otherwise shortened to 300 characters; the `Memory <id> records` prefix
+  and the query-entity/spectral-gap/pass header lines are gone, and each fact
+  shows its date. On real stores, MCP text recall at `top_k=10` went from
+  about 8.2k to 5k characters and hook context from 4.7k to 3.5–4.3k per
+  prompt. `format: "json"` still returns the complete response.
 - None of these paths are used by the published benchmark retrievers, so the
   benchmark numbers are unchanged.
 

@@ -78,3 +78,14 @@ def test_as_of_hides_later_turns_and_superseded_turns_are_flagged(memory):
 def test_lexical_only_recall_returns_nothing_for_unrelated_queries(memory):
     memory.remember(NOTE)
     assert memory.recall("zebra xylophone quasar").passages == []
+
+
+def test_text_recall_does_not_repeat_a_turn_shown_as_a_passage(memory):
+    long_note = "Deployed the billing service to staging. " + "Latency held at 187 ms p95 under load. " * 30
+    memory.remember(long_note)
+    text = memory.recall_formatted("billing service staging latency")
+    assert text.count("Deployed the billing service") == 1  # once, as the original-text passage
+    assert "records" not in text and "Spectral gap" not in text
+    facts_only = memory.recall_formatted("billing service staging latency", passages=0)
+    assert facts_only.count("Deployed the billing service") == 1
+    assert len(facts_only) < 500  # the note is shortened when it is the only copy
