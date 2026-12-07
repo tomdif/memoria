@@ -18,6 +18,7 @@ from typing import Any, TextIO
 
 from .core import Memoria
 from .embeddings import Embedder
+from .passages import compact, is_note
 from .retriever import RetrievalMode
 from .scopes import MemoryScope, resolve_scope
 
@@ -50,6 +51,7 @@ _SECRET_CUES = re.compile(
 # summaries; the notes carry the exact numbers and names.
 _HOOK_PASSAGES = 2
 _HOOK_PASSAGE_CHARS = 600
+_HOOK_NOTE_FACT_CHARS = 300
 _RUNTIME_EMBEDDER: Embedder | None = None
 _RUNTIME_RERANKER = None
 _RUNTIME_MODEL_NAME: str | None = None
@@ -153,6 +155,9 @@ def _fact_text(memoria: Memoria, triple: dict[str, Any]) -> str:
         obj = memoria.kg.get_entity(triple["object_id"])
         object_text = obj.name if obj else "Unknown"
     predicate = str(triple["predicate"]).replace("_", " ")
+    if is_note(triple):
+        # Whole-turn note: the text alone, shortened; "Memory <id> records" is noise.
+        subject_name, predicate, object_text = "", "", compact(object_text, _HOOK_NOTE_FACT_CHARS)
     labels = ["historical"]
     if triple.get("source_ref"):
         source = memoria.store.get(triple["source_ref"])
@@ -163,7 +168,8 @@ def _fact_text(memoria: Memoria, triple: dict[str, Any]) -> str:
                 labels.append(str(metadata["memory_kind"]).replace("_", "-"))
         if source and source.get("timestamp"):
             labels.append(time.strftime("%Y-%m-%d", time.localtime(source["timestamp"])))
-    return f"[{'; '.join(labels)}] {subject_name} {predicate} {object_text}".strip()
+    statement = " ".join(part for part in (subject_name, predicate, object_text) if part)
+    return f"[{'; '.join(labels)}] {statement}".strip()
 
 
 def recall_context(
@@ -201,7 +207,10 @@ def recall_context(
                 response = memoria.recall(prompt, top_k=top_k, mode=mode.value, passages=_HOOK_PASSAGES)
                 _RUNTIME_RERANKER = memoria.retriever._reranker
                 facts = []
+                shown_turns = {passage.conversation_id for passage in response.passages}
                 for result in response.results:
+                    if is_note(result.triple) and result.triple.get("source_ref") in shown_turns:
+                        continue  # the same turn follows as a query-focused excerpt
                     rendered = _fact_text(memoria, result.triple)
                     key = rendered.casefold()
                     if key in seen:
